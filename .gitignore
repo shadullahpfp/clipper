@@ -1,0 +1,56 @@
+# Secrets, Local Config & Auth
+.env
+.env.*
+!.env.example
+config.json
+*cookies*
+youtube_cookies.txt
+youtube_cookies.txt.tmp
+*.cookies.txt
+*secret*.json
+token*.json
+*.pem
+*.key
+
+# Browser Sessions & Profiles
+*chrome*profile*/
+
+# Local Runtime State, Queues & Locks
+autopilot_state.json
+uploaded_log.json
+clips_metadata.json
+pending_review.json
+used_moments.json
+processed_streams.json
+trend_cache.json
+performance_gate_cache.json
+*.json.tmp
+*.tmp
+autopilot.lock
+upload.lock
+
+# Media, Backups, Logs & Local Binaries
+assets/*badge*.png
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+backups/
+bin/
+output/
+.cache/
+logs/
+*.log
+*.plist
+
+# Python, Tests & OS
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.bak
+.DS_Store
+content_page.png
+shorts_table.png
+upload_error.png

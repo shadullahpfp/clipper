@@ -1,0 +1,8 @@
+yt-dlp>=2026.0.0
+yt-dlp-ejs>=0.8.0
+faster-whisper>=1.1.0
+mediapipe>=0.10.14
+opencv-python-headless>=4.10.0
+numpy>=1.26.0
+pillow>=10.0.0
+playwright>=1.48.0

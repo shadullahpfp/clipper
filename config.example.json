@@ -1,0 +1,32 @@
+{
+  "channel_name": "MyShortsChannel",
+  "youtube_channel_handle": "@YourChannelHandle",
+  "youtube_channel_url": "",
+  "brand_logo_enabled": false,
+  "brand_logo_path": "./assets/your_logo.png",
+  "watermark_text": "",
+  "watermark_position": "center-seam",
+  "niche_name": "GTA 6",
+  "trend_seeds": [
+    "gta 6 gameplay",
+    "gta 6 trailer",
+    "gta 6 leak"
+  ],
+  "niche_search_queries": [
+    "ytsearch20:GTA 6 gameplay live",
+    "ytsearch15:GTA 6 full gameplay"
+  ],
+  "output_dir": "~/Downloads/clips_output",
+  "chrome_profile_dir": "./chrome_profile",
+  "cookies_file": "./youtube_cookies.txt",
+  "timezone": "Asia/Kolkata",
+  "in_slots": ["13:30", "17:30"],
+  "en_slots": ["01:30"],
+  "gate_min_hours": 24,
+  "gate_viral_hold_hours": 48,
+  "gate_viral_multiplier": 2.0,
+  "gate_min_baseline_views": 500,
+  "gate_min_viral_views": 1000,
+  "min_virality_score": 90.0,
+  "backup_clips_count": 2
+}
