@@ -14,6 +14,8 @@ token*.json
 
 # Browser Sessions & Profiles
 *chrome*profile*/
+browser_profile*/
+*browser*profile*/
 
 # Local Runtime State, Queues & Locks
 autopilot_state.json
@@ -24,6 +26,11 @@ used_moments.json
 processed_streams.json
 trend_cache.json
 performance_gate_cache.json
+*_state.json
+*_cache.json
+*_log.json
+*_meta.json
+viral_short_*.json
 *.json.tmp
 *.tmp
 autopilot.lock
@@ -31,14 +38,25 @@ upload.lock
 
 # Media, Backups, Logs & Local Binaries
 assets/*badge*.png
+assets/_tmp_*.png
+!assets/hero_banner.png
+!assets/social_preview.png
+!assets/demos/
+!assets/demos/*.gif
+!assets/demos/*.png
 *.mp4
 *.mov
 *.mkv
 *.wav
 *.mp3
+*.part
+*.ytdl
 backups/
+*_rejected/
+rejected/
 bin/
 output/
+clips_output/
 .cache/
 logs/
 *.log
