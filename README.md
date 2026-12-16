@@ -21,7 +21,7 @@ Zero OpenAI API keys. Zero YouTube Data API quotas. Zero monthly SaaS subscripti
 
 ## 🎬 Live Auto-Edited Viral Clips Showcase
 
-Every Short below was auto-discovered from live YouTube VODs, scored (`>= 90/100`), facecam-cropped via MediaPipe, subtitled locally with `faster-whisper`, and rendered in a single FFmpeg pass — with zero paid APIs:
+Every Short below was auto-discovered from live YouTube VODs, scored (`>= 90/100`), facecam-cropped via OpenCV (with optional MediaPipe), subtitled locally with `faster-whisper`, and rendered in a single FFmpeg pass — with zero paid APIs:
 
 <div align="center">
 <table>
@@ -101,7 +101,7 @@ flowchart LR
 
 1. **`trend_radar.py`** — Queries YouTube's public autocomplete endpoint (cached locally for 12 hours in `trend_cache.json`) to score rising search demand across your `trend_seeds`.
 2. **`stream_finder.py`** — Discovers, filters (`>= 20m` or active live DVR streams within the last 7 days across all languages), and ranks VODs using `yt-dlp` boosted by live trends while skipping exhausted IDs in `processed_streams.json`.
-3. **`clipper_engine.py`** — Scores peak viral moments (YouTube heatmaps, comment timestamps, audio energy spikes, trend bonuses), extracts clean 15–20s slices, crops streamer facecams with MediaPipe + OpenCV, burns Romanized/translated Hormozi `.ass` captions via local `faster-whisper`, overlays your optional PNG brand logo or text watermark in single-pass FFmpeg, and classifies creator region (`IN` vs. `EN`).
+3. **`clipper_engine.py`** — Scores peak viral moments (YouTube heatmaps, comment timestamps, audio energy spikes, trend bonuses), extracts clean 15–20s slices, crops streamer facecams with built-in OpenCV Haar/contour detection (plus optional MediaPipe on Python 3.10–3.12), burns Romanized/translated Hormozi `.ass` captions via local `faster-whisper`, overlays your optional PNG brand logo or text watermark in single-pass FFmpeg, and classifies creator region (`IN` vs. `EN`).
 4. **`performance_gate.py`** — Checks your channel's `/shorts` view baseline via `yt-dlp` (zero API quotas), fails closed below `24h` (`WAIT_24H`), holds up to `48h` when your latest Short hits `>= 2.0x` median baseline (`>= 1,000` views), and unlocks cleanly at `READY_24H` or `READY_48H_CAP`.
 5. **`daily_autopilot.py` + `review_ui.py`** — Selects strictly the `#1` highest-scoring Short, isolates alternate clips inside `backups/`, calculates audience-optimal IST slots (`13:30` / `17:30` for `IN` creators, `01:30` for `EN` creators), and serves the interactive approval popup at `http://127.0.0.1:8765`.
 6. **`yt_uploader.py`** — Drives a persistent Chrome profile in headless mode (`--bg-silent`) guarded by mandatory `--only-file` locking (`--max-uploads 1`), `backups/` rejection, `ffprobe` max `25.0s` check, YouTube Studio channel verification, and a secondary `23.5h / 20m` schedule safety check.
@@ -122,18 +122,17 @@ Copy and paste this complete setup prompt into Antigravity:
 ````text
 Set up this 7-module Local AI Video Clipper & YouTube Shorts Autopilot in the current empty folder:
 
-1. Clone https://github.com/shadullahpfp/clipper.git into the current directory (`.`).
-2. Verify system prerequisites: Python 3.10+, FFmpeg (confirm `libass` subtitle filter support), Node.js (for `yt-dlp` JS runtime), and Google Chrome. Install or report any missing prerequisites cleanly.
-3. Create `./.venv`, install Python dependencies (`./.venv/bin/pip install -r requirements.txt`), and install Chromium for Playwright (`./.venv/bin/playwright install chromium`).
-4. Copy `config.example.json` to `config.json` and `.env.example` to `.env`.
-   Before finishing configuration, explicitly ask me for:
+1. Clone https://github.com/shadullahpfp/clipper.git directly into the current empty folder (no nested `clipper/` subfolder): `git clone https://github.com/shadullahpfp/clipper.git .`
+2. Verify system prerequisites: Python 3.10–3.14 (`python3`), FFmpeg (confirm `libass` subtitle filter support), Node.js (for `yt-dlp` JS runtime), and Google Chrome. Install or report any missing prerequisites cleanly.
+3. Create `./.venv` and install universal dependencies in one clean pass (`python3 -m venv .venv && ./.venv/bin/pip install --upgrade pip && ./.venv/bin/pip install -r requirements.txt && (./.venv/bin/python -c "import faster_whisper" 2>/dev/null || ./.venv/bin/pip install --no-deps faster-whisper) && ./.venv/bin/playwright install chromium`). Do NOT try to force-install `mediapipe` on Python 3.13/3.14 — built-in OpenCV facecam detection runs automatically.
+4. Copy `config.example.json` to `config.json` and `.env.example` to `.env`, then **STOP & ASK ME FIRST** (wait for my answers before editing `config.json` or running Steps 5–7):
    1. Niche Name & 3–5 search seeds (`niche_name`, `trend_seeds`)
    2. Channel Name (`channel_name` — exact YouTube Studio channel name)
    3. YouTube Channel Handle (`youtube_channel_handle`, e.g. `@YourChannel`)
-   4. Custom PNG Brand Logo / Watermark: either a PNG logo path (`brand_logo_enabled: true` + `brand_logo_path`), OR text watermark (`watermark_text`), OR `brand_logo_enabled: false` for clean unwatermarked Shorts.
+   4. Custom PNG Brand Logo / Text Watermark / Clean Off: either a PNG logo path (`brand_logo_enabled: true` + `brand_logo_path`), OR text watermark (`watermark_text`), OR `brand_logo_enabled: false` for clean unwatermarked Shorts.
    Save these values into my gitignored `config.json` (and `.env` if needed).
 5. Run `bash install_autopilot.sh` to register the Terminal-only CLI commands (`gta6` / `gta6up`, or `--alias <cmd>`) with zero background LaunchAgents.
-6. Run `./.venv/bin/python test_performance_gate.py` and verify all unit tests pass.
+6. Run `./.venv/bin/python test_performance_gate.py` and verify all 7 unit tests pass.
 7. Run `./.venv/bin/python yt_uploader.py --connect-youtube` so I can sign into YouTube Studio once, then run `./.venv/bin/python check_daily.py` (`gta6`) to verify the Performance Gate dashboard end-to-end without uploading.
 ````
 
@@ -146,7 +145,9 @@ Set up this 7-module Local AI Video Clipper & YouTube Shorts Autopilot in the cu
 
 ```bash
 git clone https://github.com/shadullahpfp/clipper.git clipper-autopilot && cd clipper-autopilot
-python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt && ./.venv/bin/playwright install chromium
+python3 -m venv .venv && ./.venv/bin/pip install --upgrade pip && ./.venv/bin/pip install -r requirements.txt
+./.venv/bin/python -c "import faster_whisper" 2>/dev/null || ./.venv/bin/pip install --no-deps faster-whisper
+./.venv/bin/playwright install chromium
 cp config.example.json config.json && cp .env.example .env
 # Edit config.json -> niche_name, trend_seeds, channel_name, youtube_channel_handle, brand_logo_enabled / brand_logo_path / watermark_text
 bash install_autopilot.sh && source ~/.zshrc
@@ -217,7 +218,7 @@ All channel, niche, and watermark settings live inside your gitignored `config.j
 <details>
 <summary><b>🛠️ Common diagnostics, YouTube login refresh, daemon cleanup & fair-use notice</b></summary>
 
-- **Verify FFmpeg (`libass`), hardware encoder, Whisper & MediaPipe:** Run `./.venv/bin/python clipper_engine.py --dry-run` to execute a local 3-second test render inside a temporary directory.
+- **Verify FFmpeg (`libass`), hardware encoder, Whisper & Face Detection:** Run `./.venv/bin/python clipper_engine.py --dry-run` to execute a local 3-second test render inside a temporary directory (automatically uses OpenCV Haar Cascades when optional `mediapipe` is absent).
 - **Refresh YouTube Studio Session:** Run `./.venv/bin/python yt_uploader.py --connect-youtube` whenever your persistent Chrome profile (`chrome_profile/`) needs a fresh sign-in.
 - **Check or Trigger the Locked Pending Upload:** Run `gta6up` (`./.venv/bin/python check_upload.py`) to inspect active upload jobs, gate state, or upload strictly the approved pending Short in `pending_review.json`.
 - **Remove Legacy Background Timers (macOS):** Run `bash uninstall_autopilot.sh` anytime to ensure zero background `LaunchAgent` plists remain active.

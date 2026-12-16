@@ -10,7 +10,7 @@ Core Capabilities:
 1. 100% Local, zero-cost, hardware-accelerated video rendering (NVIDIA / Apple Silicon / x264).
 2. YouTube "Most Replayed" heatmap analysis to extract peak 35-55s viral moments.
 3. Partial stream downloads via yt-dlp (--download-sections & --force-keyframes-at-cuts).
-4. MediaPipe & OpenCV automated streamer facecam detection (top 1080x680 panel).
+4. OpenCV Haar Cascade & webcam contour automated streamer facecam detection (optional MediaPipe) (top 1080x680 panel).
 5. 3:4 action gameplay center-crop (bottom 1080x1240 panel).
 6. Pure Python Hormozi animated ASS subtitle generator with dynamic word pop scale & colors.
 7. Single-pass FFmpeg complex filtergraph execution locking 0ms audio sync drift.
@@ -40,6 +40,25 @@ os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "matplot
 
 import numpy as np
 import cv2
+
+# Optional MediaPipe import (absent on Python 3.13/3.14 or Intel Macs; OpenCV fallback is automatic)
+_MEDIAPIPE_UNSET = object()
+mediapipe: Any = _MEDIAPIPE_UNSET
+
+
+def _get_mediapipe() -> Any:
+    """Lazily imports optional mediapipe; returns None when absent or simulated disabled."""
+    global mediapipe
+    if mediapipe is None or sys.modules.get("mediapipe", _MEDIAPIPE_UNSET) is None:
+        return None
+    if mediapipe is not _MEDIAPIPE_UNSET:
+        return mediapipe
+    try:
+        import mediapipe as _mp
+        mediapipe = _mp
+    except ImportError:
+        mediapipe = None
+    return mediapipe
 
 
 @dataclass
@@ -2304,6 +2323,80 @@ def scan_youtube_live_dvr_moments(
 # 3. VIRAL SPLIT-SCREEN LAYOUT & FACECAM DETECTOR (1080x1920)
 # ==============================================================================
 
+def _load_opencv_face_cascades() -> List[Tuple[str, Any]]:
+    """Loads bundled OpenCV Haar face cascades safely without network dependencies."""
+    cascade_dir = getattr(getattr(cv2, "data", None), "haarcascades", "")
+    if not cascade_dir:
+        return []
+    names = [
+        ("frontal_default", "haarcascade_frontalface_default.xml"),
+        ("frontal_alt2", "haarcascade_frontalface_alt2.xml"),
+        ("profile", "haarcascade_profileface.xml"),
+    ]
+    loaded: List[Tuple[str, Any]] = []
+    for label, fname in names:
+        xml_path = Path(cascade_dir) / fname
+        if not xml_path.is_file():
+            continue
+        cas = cv2.CascadeClassifier(str(xml_path))
+        if cas is not None and not cas.empty():
+            loaded.append((label, cas))
+    return loaded
+
+
+def _detect_faces_opencv(
+    frame: np.ndarray,
+    cascades: List[Tuple[str, Any]],
+    frame_w: int,
+    frame_h: int,
+) -> List[Tuple[int, int, int, int]]:
+    """Detects streamer face bounding boxes using histogram-equalized OpenCV cascades."""
+    if not cascades or frame is None or frame.size == 0:
+        return []
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    eq_gray = cv2.equalizeHist(gray)
+    min_dim = max(28, int(min(frame_w, frame_h) * 0.03))
+    max_w = int(frame_w * 0.45)
+    max_h = int(frame_h * 0.55)
+
+    def _valid_boxes(raw_boxes: Any, mirrored: bool = False) -> List[Tuple[int, int, int, int]]:
+        out: List[Tuple[int, int, int, int]] = []
+        if raw_boxes is None or len(raw_boxes) == 0:
+            return out
+        for (fx, fy, fw, fh) in raw_boxes:
+            fx_i, fy_i, fw_i, fh_i = int(fx), int(fy), int(fw), int(fh)
+            if mirrored:
+                fx_i = frame_w - fx_i - fw_i
+            if 24 <= fw_i <= max_w and 24 <= fh_i <= max_h:
+                out.append((fx_i, fy_i, fw_i, fh_i))
+        return out
+
+    for label, cas in cascades:
+        if label == "profile":
+            boxes = _valid_boxes(
+                cas.detectMultiScale(eq_gray, scaleFactor=1.15, minNeighbors=4, minSize=(min_dim, min_dim))
+            )
+            if not boxes:
+                flipped = cv2.flip(eq_gray, 1)
+                boxes = _valid_boxes(
+                    cas.detectMultiScale(flipped, scaleFactor=1.15, minNeighbors=4, minSize=(min_dim, min_dim)),
+                    mirrored=True,
+                )
+            if boxes:
+                return boxes
+        else:
+            boxes = _valid_boxes(
+                cas.detectMultiScale(eq_gray, scaleFactor=1.15, minNeighbors=4, minSize=(min_dim, min_dim))
+            )
+            if not boxes:
+                boxes = _valid_boxes(
+                    cas.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=4, minSize=(min_dim, min_dim))
+                )
+            if boxes:
+                return boxes
+    return []
+
+
 def detect_facecam_crop(
     video_path: str,
     num_samples: int = 12,
@@ -2311,7 +2404,8 @@ def detect_facecam_crop(
     streamer: str = ""
 ) -> Tuple[int, int, int, int]:
     """
-    Analyzes frames from the video using MediaPipe Face Detection across 12 frames.
+    Analyzes frames from the video using optional MediaPipe Face Detection with an
+    automatic multi-cascade OpenCV Haar + webcam contour detector fallback across 12 frames.
     Crops tightly around the streamer's face and shoulders—explicitly excluding surrounding
     subscriber counters (e.g. '63,098,897'), chat overlays, or stream timers for a clean,
     full-bleed 1080x680 top panel reaction.
@@ -2348,36 +2442,44 @@ def detect_facecam_crop(
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     ar = 1080.0 / 680.0  # 1.5882
 
-    # Initialize MediaPipe Face Detection
-    try:
-        import mediapipe as mp
-        mp_face_detection = mp.solutions.face_detection
-        detector = mp_face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.45)
-    except Exception as e:
-        log_warning(f"MediaPipe initialization warning: {e}. Falling back to OpenCV Cascade.")
-        detector = None
+    # Initialize optional MediaPipe Face Detection (gracefully skips when absent)
+    detector = None
+    mp_mod = _get_mediapipe()
+    if mp_mod is not None:
+        try:
+            mp_solutions = getattr(mp_mod, "solutions", None)
+            mp_face_detection = getattr(mp_solutions, "face_detection", None) if mp_solutions else None
+            if mp_face_detection is not None:
+                detector = mp_face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.45)
+            else:
+                log_info("MediaPipe solutions.face_detection unavailable; using OpenCV Haar + contour detector.")
+        except Exception as e:
+            log_warning(f"MediaPipe initialization warning: {e}. Falling back to OpenCV Cascade.")
+            detector = None
+    else:
+        log_info("MediaPipe not installed (optional); using OpenCV Haar Cascade + webcam contour detector.")
 
-    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    cascades = _load_opencv_face_cascades()
 
     def detect_face_in_frame(frame: np.ndarray) -> List[Tuple[int, int, int, int]]:
-        faces = []
+        faces: List[Tuple[int, int, int, int]] = []
         if detector is not None:
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = detector.process(rgb)
-            if results and results.detections:
-                for detection in results.detections:
-                    bbox = detection.location_data.relative_bounding_box
-                    fx = int(bbox.xmin * w)
-                    fy = int(bbox.ymin * h)
-                    fw = int(bbox.width * w)
-                    fh = int(bbox.height * h)
-                    if fw > 20 and fh > 20:
-                        faces.append((fx, fy, fw, fh))
-        if not faces and cascade is not None:
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            detected = cascade.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=4, minSize=(30, 30))
-            for (fx, fy, fw, fh) in detected:
-                faces.append((fx, fy, fw, fh))
+            try:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                results = detector.process(rgb)
+                if results and results.detections:
+                    for detection in results.detections:
+                        bbox = detection.location_data.relative_bounding_box
+                        fx = int(bbox.xmin * w)
+                        fy = int(bbox.ymin * h)
+                        fw = int(bbox.width * w)
+                        fh = int(bbox.height * h)
+                        if fw > 20 and fh > 20:
+                            faces.append((fx, fy, fw, fh))
+            except Exception:
+                pass
+        if not faces and cascades:
+            faces.extend(_detect_faces_opencv(frame, cascades, w, h))
         return faces
 
     def detect_webcam_rectangle(frame: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
@@ -2414,60 +2516,67 @@ def detect_facecam_crop(
         ]
         return min(dists)
 
-    # 1. First priority: scan the first 12 frames for the streamer's facecam or overlay rectangle
-    first_faces = []
-    first_rects = []
-    first_frames_count = min(12, total_frames if total_frames > 0 else 12)
-    for idx in range(first_frames_count):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-        ret, frame = cap.read()
-        if not ret or frame is None:
-            continue
-        faces = detect_face_in_frame(frame)
-        if faces:
-            first_faces.extend(faces)
-        rect = detect_webcam_rectangle(frame)
-        if rect:
-            first_rects.append(rect)
-
     target_box = None
-    if first_faces:
-        first_faces.sort(key=corner_dist)
-        target_box = first_faces[0]
-        log_success(f"Detected facecam streamer face in initial {first_frames_count} frames at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
-    elif first_rects:
-        first_rects.sort(key=corner_dist)
-        target_box = first_rects[0]
-        log_success(f"Detected streamer webcam overlay rectangle in initial {first_frames_count} frames at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
-    else:
-        # Fallback: scan 12 distributed frames across video if the first 12 frames were black / transitional
-        sample_indices = [
-            int(total_frames * ratio)
-            for ratio in np.linspace(0.08, 0.92, 12)
-        ]
-        sample_faces = []
-        for idx in sample_indices:
+    try:
+        # 1. First priority: scan the first 12 frames for the streamer's facecam or overlay rectangle
+        first_faces = []
+        first_rects = []
+        first_frames_count = min(12, total_frames if total_frames > 0 else 12)
+        for idx in range(first_frames_count):
             cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
             ret, frame = cap.read()
             if not ret or frame is None:
                 continue
             faces = detect_face_in_frame(frame)
             if faces:
-                sample_faces.extend(faces)
+                first_faces.extend(faces)
             rect = detect_webcam_rectangle(frame)
             if rect:
                 first_rects.append(rect)
 
-        if sample_faces:
-            sample_faces.sort(key=corner_dist)
-            target_box = sample_faces[0]
-            log_success(f"Detected facecam streamer face from sample frames at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
+        if first_faces:
+            first_faces.sort(key=corner_dist)
+            target_box = first_faces[0]
+            log_success(f"Detected facecam streamer face in initial {first_frames_count} frames at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
         elif first_rects:
             first_rects.sort(key=corner_dist)
             target_box = first_rects[0]
-            log_success(f"Detected streamer webcam overlay rectangle at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
+            log_success(f"Detected streamer webcam overlay rectangle in initial {first_frames_count} frames at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
+        else:
+            # Fallback: scan 12 distributed frames across video if the first 12 frames were black / transitional
+            sample_indices = [
+                int(total_frames * ratio)
+                for ratio in np.linspace(0.08, 0.92, 12)
+            ]
+            sample_faces = []
+            sample_rects = []
+            for idx in sample_indices:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ret, frame = cap.read()
+                if not ret or frame is None:
+                    continue
+                faces = detect_face_in_frame(frame)
+                if faces:
+                    sample_faces.extend(faces)
+                rect = detect_webcam_rectangle(frame)
+                if rect:
+                    sample_rects.append(rect)
 
-    cap.release()
+            if sample_faces:
+                sample_faces.sort(key=corner_dist)
+                target_box = sample_faces[0]
+                log_success(f"Detected facecam streamer face from sample frames at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
+            elif sample_rects:
+                sample_rects.sort(key=corner_dist)
+                target_box = sample_rects[0]
+                log_success(f"Detected streamer webcam overlay rectangle at: x={target_box[0]}, y={target_box[1]}, w={target_box[2]}, h={target_box[3]}")
+    finally:
+        cap.release()
+        if detector is not None:
+            try:
+                detector.close()
+            except Exception:
+                pass
 
     # Calculate tight face and shoulders crop (excluding sub counters, chat overlays, stream timers)
     if target_box:
@@ -2841,7 +2950,7 @@ def run_dry_run_diagnostic() -> bool:
     1. Verifies FFmpeg and libass support.
     2. Auto-detects hardware encoder acceleration.
     3. Loads Faster-Whisper int8 model and verifies pipeline.
-    4. Verifies MediaPipe face detection.
+    4. Verifies Face Detection (OpenCV Haar Cascade fallback + optional MediaPipe).
     5. Tests single-pass 1080x1920 filtergraph generation and subtitle burning.
     6. Confirms 0ms audio sync and 30fps CFR output.
     """
@@ -2865,19 +2974,45 @@ def run_dry_run_diagnostic() -> bool:
 
     # Step 3: Faster-Whisper load
     log_info("Testing Faster-Whisper base int8 model...")
-    from faster_whisper import WhisperModel
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        log_error("faster-whisper is not installed in this environment. On Intel macOS Python 3.14+, run: ./.venv/bin/pip install --no-deps faster-whisper")
+        return False
     t0 = time.time()
     whisper_test = WhisperModel("base", device="cpu", compute_type="int8")
     log_success(f"Faster-Whisper int8 model loaded in {time.time() - t0:.2f}s with zero errors.")
 
-    # Step 4: MediaPipe check
-    log_info("Testing MediaPipe Face Detection engine...")
-    import mediapipe as mp
-    mp_face = mp.solutions.face_detection
-    with mp_face.FaceDetection(model_selection=0, min_detection_confidence=0.5) as fd:
-        test_frame = np.zeros((400, 400, 3), dtype=np.uint8)
-        _ = fd.process(test_frame)
-    log_success("MediaPipe face detection operational.")
+    # Step 4: Face Detection check (OpenCV fallback + optional MediaPipe)
+    log_info("Testing Face Detection engine (OpenCV Haar Cascade fallback + optional MediaPipe)...")
+    mp_mod = _get_mediapipe()
+    mp_ok = False
+    if mp_mod is not None:
+        try:
+            mp_solutions = getattr(mp_mod, "solutions", None)
+            mp_face = getattr(mp_solutions, "face_detection", None) if mp_solutions else None
+            if mp_face is not None:
+                with mp_face.FaceDetection(model_selection=0, min_detection_confidence=0.5) as fd:
+                    test_frame = np.zeros((400, 400, 3), dtype=np.uint8)
+                    _ = fd.process(test_frame)
+                mp_ok = True
+                log_success("Optional MediaPipe face detection operational.")
+            else:
+                log_info("MediaPipe solutions.face_detection unavailable; verifying OpenCV fallback.")
+        except Exception as mp_err:
+            log_warning(f"Optional MediaPipe check skipped ({mp_err}); verifying OpenCV fallback.")
+    else:
+        log_info("MediaPipe not installed (optional); verifying OpenCV Haar Cascade fallback.")
+
+    cascades = _load_opencv_face_cascades()
+    test_gray = np.zeros((400, 400), dtype=np.uint8)
+    if cascades:
+        for _, cas in cascades:
+            _ = cas.detectMultiScale(test_gray, scaleFactor=1.2, minNeighbors=4, minSize=(30, 30))
+        log_success(f"OpenCV facecam detector operational ({len(cascades)} cascades; mediapipe={'active' if mp_ok else 'optional-off'}).")
+    else:
+        _ = cv2.Canny(test_gray, 50, 150)
+        log_warning("OpenCV Haar XMLs not bundled in this cv2 build; contour webcam detector fallback operational.")
 
     # Step 5 & 6: Check configured brand logo/watermark + run synthetic render in temp directory (no workspace clutter)
     cfg = get_config()
